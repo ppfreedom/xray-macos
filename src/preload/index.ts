@@ -3,6 +3,9 @@ import { electronAPI } from '@electron-toolkit/preload'
 import type { AppSettings } from '../main/settings'
 import type { AppState } from '../main/state'
 import type { ListModelsOptions, ModelListResult } from '../main/model-list'
+import type { DisplayOption } from '../main/take-screenshot'
+import type { RegionPickerData } from '../main/region-picker'
+import type { CaptureRegion, RegionRect } from '../shared/capture-region'
 
 // Custom APIs for renderer
 const api = {
@@ -61,8 +64,13 @@ const api = {
       | 'moveMainWindowRight'
       | 'toggleTranscription'
       | 'clearTranscription'
+      | 'pickCaptureRegion'
+      | 'cycleScene'
   ) => ipcRenderer.invoke('triggerAction', action),
   setToolbarVisible: (visible: boolean) => ipcRenderer.invoke('setToolbarVisible', visible),
+  // Set click-through from the settings page; returns the state main ended up in
+  setIgnoreMouse: (ignore: boolean) =>
+    ipcRenderer.invoke('setIgnoreMouse', ignore) as Promise<boolean>,
 
   // Settings the toolbar window needs, pushed from main (its own store is a separate copy)
   onSyncToolbarSettings: (
@@ -84,6 +92,38 @@ const api = {
   },
   removeAdjustOpacityListener: () => {
     ipcRenderer.removeAllListeners('adjust-opacity')
+  },
+
+  // Shortcut asked to step through the saved AI profiles (+1 / -1)
+  onSwitchApiProfile: (callback: (direction: number) => void) => {
+    ipcRenderer.on('switch-api-profile', (_event, direction: number) => callback(direction))
+  },
+  removeSwitchApiProfileListener: () => {
+    ipcRenderer.removeAllListeners('switch-api-profile')
+  },
+
+  // Shortcut or toolbar asked to step to the next prompt scene
+  onCycleScene: (callback: () => void) => {
+    ipcRenderer.on('cycle-scene', () => callback())
+  },
+  removeCycleSceneListener: () => {
+    ipcRenderer.removeAllListeners('cycle-scene')
+  },
+
+  // The active model refused 「关闭思考」, so its requests now go without it
+  onThinkingUnsupported: (callback: (model: string) => void) => {
+    ipcRenderer.on('thinking-unsupported', (_event, model: string) => callback(model))
+  },
+  removeThinkingUnsupportedListener: () => {
+    ipcRenderer.removeAllListeners('thinking-unsupported')
+  },
+
+  // How long the finished request took, in milliseconds (measured in main)
+  onSolutionDuration: (callback: (ms: number) => void) => {
+    ipcRenderer.on('solution-duration', (_event, ms: number) => callback(ms))
+  },
+  removeSolutionDurationListener: () => {
+    ipcRenderer.removeAllListeners('solution-duration')
   },
 
   // Listen for screenshot events
@@ -188,8 +228,26 @@ const api = {
     ipcRenderer.removeAllListeners('solution-clear')
   },
 
+  // Connected screens, for picking which one to capture
+  getDisplays: () => ipcRenderer.invoke('getDisplays') as Promise<DisplayOption[]>,
+  // Cover every screen and let the user drag out the capture region; null if cancelled
+  pickCaptureRegion: () => ipcRenderer.invoke('pickCaptureRegion') as Promise<CaptureRegion | null>,
+  // Inside a picker window: its frozen screen, then report it painted, then the result
+  getRegionPickerData: () =>
+    ipcRenderer.invoke('getRegionPickerData') as Promise<RegionPickerData | null>,
+  regionPickerReady: () => ipcRenderer.send('region-picker-ready'),
+  finishRegionPicker: (rect: RegionRect | null) => ipcRenderer.send('finish-region-picker', rect),
+  // A new capture region was picked (from any entry point); the store persists it
+  onCaptureRegionPicked: (callback: (region: CaptureRegion) => void) => {
+    ipcRenderer.on('capture-region-picked', (_event, region: CaptureRegion) => callback(region))
+  },
+  removeCaptureRegionPickedListener: () => {
+    ipcRenderer.removeAllListeners('capture-region-picked')
+  },
   // Select screenshot save directory
   selectScreenshotDir: () => ipcRenderer.invoke('selectScreenshotDir') as Promise<string | null>,
+  // Select the directory the generated code is written to
+  selectCodeDir: () => ipcRenderer.invoke('selectCodeDir') as Promise<string | null>,
 
   // Transcription
   startTranscription: (apiKey: string) => ipcRenderer.invoke('start-transcription', apiKey),

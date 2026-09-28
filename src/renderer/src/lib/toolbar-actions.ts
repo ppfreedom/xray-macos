@@ -7,7 +7,9 @@ import {
   ChevronDown,
   ChevronUp,
   CircleStop,
+  Crop,
   ImagePlus,
+  Layers,
   Mic,
   MousePointer2,
   Sun,
@@ -34,6 +36,7 @@ export type ToolbarAction = {
 export const TOOLBAR_ACTIONS: ToolbarAction[] = [
   { action: 'takeScreenshot', Icon: Camera, label: '截图解题（新开对话）' },
   { action: 'appendScreenshot', Icon: ImagePlus, label: '追加截图' },
+  { action: 'pickCaptureRegion', Icon: Crop, label: '框选截图区域' },
   { action: 'stopSolutionStream', Icon: CircleStop, label: '停止生成' },
   { action: 'ignoreOrEnableMouse', Icon: MousePointer2, label: '切换鼠标穿透' },
   { action: 'pageUp', Icon: ChevronUp, label: '向上翻页' },
@@ -44,5 +47,6 @@ export const TOOLBAR_ACTIONS: ToolbarAction[] = [
   { action: 'moveMainWindowRight', Icon: ArrowRight, label: '向右移动窗口' },
   { action: 'increaseOpacity', Icon: Sun, label: '提高不透明度（更清晰）' },
   { action: 'decreaseOpacity', Icon: SunDim, label: '提高透明度（更透明）' },
-  { action: 'toggleTranscription', Icon: Mic, label: '开始/暂停语音转录' }
+  { action: 'toggleTranscription', Icon: Mic, label: '开始/暂停语音转录' },
+  { action: 'cycleScene', Icon: Layers, label: '切换到下一个提示词场景' }
 ]

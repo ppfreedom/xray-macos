@@ -3,6 +3,7 @@ import { Pointer, PointerOff, OctagonX, MessageCircle } from 'lucide-react'
 import { useSolutionStore } from '@/lib/store/solution'
 import { useShortcutsStore } from '@/lib/store/shortcuts'
 import { useAppStore } from '@/lib/store/app'
+import { useSettingsStore } from '@/lib/store/settings'
 import ShortcutRenderer from '@/components/ShortcutRenderer'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogTitle, DialogContent, DialogFooter } from '@/components/ui/dialog'
@@ -17,6 +18,7 @@ export function AppStatusBar() {
   } = useSolutionStore()
   const { ignoreMouse } = useAppStore()
   const { shortcuts } = useShortcutsStore()
+  const hideShortcutHints = useSettingsStore((state) => state.hideShortcutHints)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [questionInput, setQuestionInput] = useState('')
 
@@ -43,7 +45,9 @@ export function AppStatusBar() {
     setQuestionInput('')
 
     try {
-      await window.api.sendFollowUpQuestion(question)
+      const result = await window.api.sendFollowUpQuestion(question)
+      // Rejected before streaming (e.g. no API key), so no event will end the spinner
+      if (!result?.success) setIsLoading(false)
     } catch (error) {
       console.error('Error sending follow-up question:', error)
       setIsLoading(false)
@@ -75,7 +79,7 @@ export function AppStatusBar() {
               </Button>
             </div>
           </div>
-        ) : hasActiveConversation ? (
+        ) : hasActiveConversation && !hideShortcutHints ? (
           <div className="flex items-center space-x-2 pointer-events-none opacity-50 text-sm gap-1">
             <span>
               <ShortcutRenderer

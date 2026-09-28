@@ -92,9 +92,29 @@ export function CustomShortcuts() {
             shortcut="appendScreenshot"
           />
           <Shortcut
+            label="框选截图区域"
+            description="重新框选截图时只截的区域，Enter 确认、Esc 取消"
+            shortcut="pickCaptureRegion"
+          />
+          <Shortcut
             label="停止生成"
             description="打断当前正在生成的解题建议"
             shortcut="stopSolutionStream"
+          />
+          <Shortcut
+            label="上一个模型"
+            description="切换到上一个已保存的 AI 配置"
+            shortcut="previousApiProfile"
+          />
+          <Shortcut
+            label="下一个模型"
+            description="切换到下一个已保存的 AI 配置"
+            shortcut="nextApiProfile"
+          />
+          <Shortcut
+            label="切换提示词场景"
+            description="依次切到下一个场景，最后一个之后回到第一个；从下次提问开始生效，不清空当前对话"
+            shortcut="cycleScene"
           />
           <Shortcut
             label="语音转录"

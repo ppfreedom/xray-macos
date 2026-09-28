@@ -9,7 +9,8 @@ import {
   Eye,
   EyeOff,
   Keyboard,
-  FolderOpen,
+  Camera,
+  FileCode,
   Mic,
   Plus,
   RotateCcw,
@@ -33,13 +34,18 @@ import {
   useSettingsStore,
   PRESET_SCENE_PROMPTS,
   type ScreenshotDisplay,
+  type CodeNamingMode,
   OPACITY_MIN,
   OPACITY_MAX,
   OPACITY_STEP
 } from '@/lib/store/settings'
 import type { Theme } from '@/lib/theme'
 import { isMac } from '@/lib/utils/env'
+import { useAppStore } from '@/lib/store/app'
 import { ModelField } from './ModelField'
+import { ApiHeadersField } from './ApiHeadersField'
+import { ApiProfiles, ApiSaveStatus } from './ApiProfiles'
+import { CaptureTargetFields } from './CaptureTargetFields'
 import { SelectBaseURL } from './SelectBaseURL'
 import { changeApiBaseURL } from '@/lib/model-switch'
 import { CustomShortcuts, ResetDefaultShortcuts } from './CustomShortcuts'
@@ -57,24 +63,35 @@ export default function SettingsPage() {
     opacity,
     resizable,
     showOverlayToolbar,
+    hideShortcutHints,
     toolbarHoverDelay,
     screenshotDisplay,
     apiBaseURL,
     apiKey,
+    disableThinking,
     scenes,
     activeSceneId,
     screenshotAutoSave,
     screenshotDir,
+    codeAutoSave,
+    codeSaveDir,
+    codeFileBaseName,
+    codeNamingMode,
+    codeCopyToClipboard,
     dashscopeApiKey,
     audioInputDeviceId,
     audioOutputDeviceId,
     hideDockIcon,
     updateSetting,
+    updateCredential,
     setActiveScene,
     updateScenePrompt,
     addScene,
-    removeScene
+    removeScene,
+    removedPresetSceneIds,
+    restorePresetScenes
   } = useSettingsStore()
+  const { ignoreMouse, syncAppState } = useAppStore()
   const [showApiKey, setShowApiKey] = useState(false)
   const [showDashscopeApiKey, setShowDashscopeApiKey] = useState(false)
   const [addSceneOpen, setAddSceneOpen] = useState(false)
@@ -83,8 +100,31 @@ export default function SettingsPage() {
 
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([])
 
+  // Mirrors save-code.ts: a blank or unusable name falls back to `Test`
+  const baseNamePreview = codeFileBaseName.trim() || 'Test'
+
   const activeScene = scenes.find((s) => s.id === activeSceneId)
   const deletingScene = scenes.find((s) => s.id === sceneToDelete)
+
+  /**
+   * Click-through is suspended while this page is up — the switch that turns
+   * it back off lives here, so letting it apply would swallow the very clicks
+   * needed to undo it. Main keeps the preference and applies it on the way out,
+   * so the switch below still reflects what the user chose.
+   */
+  useEffect(() => {
+    window.api.updateAppState({ inSettingsPage: true })
+    return () => {
+      window.api.updateAppState({ inSettingsPage: false })
+    }
+  }, [])
+
+  useEffect(() => {
+    window.api.onSyncAppState((state) => syncAppState(state))
+    return () => {
+      window.api.removeSyncAppStateListener()
+    }
+  }, [syncAppState])
 
   useEffect(() => {
     return () => {
@@ -143,9 +183,10 @@ export default function SettingsPage() {
           <h2 className="text-lg font-semibold mb-4 flex items-center">
             <Bot className="h-5 w-5 mr-2" />
             AI 设置
+            <ApiSaveStatus />
           </h2>
 
-          <div className="space-y-4">
+          <ApiProfiles>
             <div className="flex items-center justify-between">
               <label className="text-sm font-medium">
                 API Base URL
@@ -162,7 +203,7 @@ export default function SettingsPage() {
                 <input
                   type={showApiKey ? 'text' : 'password'}
                   value={apiKey}
-                  onChange={(e) => updateSetting('apiKey', e.target.value)}
+                  onChange={(e) => updateCredential({ apiKey: e.target.value })}
                   className="flex-1 px-3 py-2 border border-gray-300 rounded-l-md bg-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                   placeholder="输入 API Key"
                 />
@@ -177,8 +218,24 @@ export default function SettingsPage() {
               </div>
             </div>
 
+            <ApiHeadersField />
+
             <ModelField />
-          </div>
+
+            <div className="flex items-center justify-between">
+              <label className="text-sm font-medium">
+                关闭思考
+                <span className="ml-2 text-xs font-light">
+                  跳过答题前看不见的思考过程，出字更快，难题可能不如开着准；模型不支持时自动忽略
+                </span>
+              </label>
+              <Switch
+                className="scale-y-90"
+                checked={disableThinking}
+                onCheckedChange={(checked) => updateCredential({ disableThinking: checked })}
+              />
+            </div>
+          </ApiProfiles>
         </div>
         {/* Transcription Settings */}
         <div className="bg-gray-300/80 rounded-lg p-6">
@@ -293,7 +350,7 @@ export default function SettingsPage() {
               <label className="text-sm font-medium">
                 使用场景
                 <span className="ml-2 text-xs font-light">
-                  选择场景后可编辑对应的系统提示词，修改会自动保存；也可新增自己的场景
+                  选择场景后可编辑对应的系统提示词，修改会自动保存；可新增场景，用不到的也可以删掉，快捷键切换时只在剩下的场景间循环
                 </span>
               </label>
               <div className="flex flex-wrap items-center gap-2 mt-2">
@@ -308,10 +365,11 @@ export default function SettingsPage() {
                     )}
                     onClick={() => setActiveScene(scene.id)}
                   >
-                    <span className={cn('py-1 pl-3', scene.isPreset ? 'pr-3' : 'pr-1')}>
+                    <span className={cn('py-1 pl-3', scenes.length > 1 ? 'pr-1' : 'pr-3')}>
                       {scene.name}
                     </span>
-                    {!scene.isPreset && (
+                    {/* The last scene stays: there must be a prompt to use */}
+                    {scenes.length > 1 && (
                       <button
                         className="mr-1.5 p-0.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/10"
                         title="删除该场景"
@@ -332,6 +390,15 @@ export default function SettingsPage() {
                   <Plus className="h-3.5 w-3.5" />
                   新增场景
                 </button>
+                {removedPresetSceneIds.length > 0 && (
+                  <button
+                    className="flex items-center gap-1 rounded-full border border-dashed border-gray-400 bg-transparent px-3 py-1 text-sm text-gray-600 hover:border-blue-500 hover:text-blue-600 transition-colors"
+                    onClick={restorePresetScenes}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    恢复预设场景
+                  </button>
+                )}
               </div>
             </div>
 
@@ -399,7 +466,9 @@ export default function SettingsPage() {
             <DialogHeader>
               <DialogTitle>删除场景</DialogTitle>
               <DialogDescription>
-                确定删除场景「{deletingScene?.name}」吗？其提示词内容将一并删除，且无法恢复。
+                {deletingScene?.isPreset
+                  ? `确定删除预设场景「${deletingScene.name}」吗？之后可点「恢复预设场景」找回，提示词会恢复为默认内容。`
+                  : `确定删除场景「${deletingScene?.name}」吗？其提示词内容将一并删除，且无法恢复。`}
               </DialogDescription>
             </DialogHeader>
             <DialogFooter>
@@ -508,6 +577,36 @@ export default function SettingsPage() {
 
             <div className="flex items-center justify-between">
               <label className="text-sm font-medium">
+                隐藏快捷键提醒
+                <span className="ml-2 text-xs font-light">
+                  开启后，主界面底部不再显示「追加截图」「新开对话」的快捷键提示
+                </span>
+              </label>
+              <Switch
+                className="scale-y-90"
+                checked={hideShortcutHints}
+                onCheckedChange={(checked) => updateSetting('hideShortcutHints', checked)}
+              />
+            </div>
+
+            <div className="flex items-center justify-between">
+              <label className="text-sm font-medium">
+                鼠标穿透
+                <span className="ml-2 text-xs font-light">
+                  开启后鼠标点击会穿到窗口背后，可直接操作背后的编辑器；不需要悬浮工具条也能使用
+                </span>
+              </label>
+              <Switch
+                className="scale-y-90"
+                checked={ignoreMouse}
+                onCheckedChange={(checked) => {
+                  void window.api.setIgnoreMouse(checked)
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between">
+              <label className="text-sm font-medium">
                 悬浮工具条
                 <span className="ml-2 text-xs font-light">
                   在主窗口上方显示一排按钮，可用鼠标点击替代快捷键操作，详见帮助中心
@@ -560,14 +659,16 @@ export default function SettingsPage() {
           <CustomShortcuts />
         </div>
 
-        {/* Screenshot Save Settings */}
+        {/* Screenshot Settings */}
         <div className="bg-gray-300/80 rounded-lg p-6">
           <h2 className="text-lg font-semibold mb-4 flex items-center">
-            <FolderOpen className="h-5 w-5 mr-2" />
-            保存截图
+            <Camera className="h-5 w-5 mr-2" />
+            截图设置
           </h2>
 
           <div className="space-y-4">
+            <CaptureTargetFields />
+
             <div className="flex items-center justify-between">
               <label className="text-sm font-medium">
                 保存截图到本地
@@ -601,6 +702,110 @@ export default function SettingsPage() {
                 </button>
               </div>
             )}
+          </div>
+        </div>
+
+        {/* Generated Code Save Settings */}
+        <div className="bg-gray-300/80 rounded-lg p-6">
+          <h2 className="text-lg font-semibold mb-4 flex items-center">
+            <FileCode className="h-5 w-5 mr-2" />
+            算法题保存到本地
+          </h2>
+
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <label className="text-sm font-medium">
+                保存代码到本地
+                <span className="ml-2 text-xs font-light">
+                  开启后，解答里包含代码时会按语言自动保存为源文件
+                </span>
+              </label>
+              <Switch
+                className="scale-y-90"
+                checked={codeAutoSave}
+                onCheckedChange={(checked) => updateSetting('codeAutoSave', checked)}
+              />
+            </div>
+            {codeAutoSave && (
+              <>
+                <div className="flex items-center justify-between">
+                  <label className="text-sm font-medium">
+                    保存目录
+                    <span className="ml-2 text-xs font-light">
+                      可点击右侧内容重新选择保存目录（选择弹窗可能被本窗口遮挡）
+                    </span>
+                  </label>
+                  <button
+                    className="text-xs text-gray-600 max-w-48 truncate hover:text-gray-900 cursor-pointer transition-colors"
+                    title="点击选择保存目录"
+                    onClick={async () => {
+                      const dir = await window.api.selectCodeDir()
+                      if (dir) updateSetting('codeSaveDir', dir)
+                    }}
+                  >
+                    {codeSaveDir || '未选择目录（未选择时不会保存）'}
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <label className="text-sm font-medium">
+                    文件名
+                    <span className="ml-2 text-xs font-light">
+                      不含扩展名，扩展名按代码语言自动添加；留空则用 Test
+                    </span>
+                  </label>
+                  <Input
+                    value={codeFileBaseName}
+                    onChange={(e) => updateSetting('codeFileBaseName', e.target.value)}
+                    placeholder="Test"
+                    className="h-9 w-60 bg-white"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <label className="text-sm font-medium">
+                    重名时
+                    <span className="ml-2 text-xs font-light">
+                      {codeNamingMode === 'overwrite'
+                        ? '每次都写入同一个文件，会覆盖该目录下的同名文件'
+                        : '依次命名为 ' +
+                          baseNamePreview +
+                          '1.java、' +
+                          baseNamePreview +
+                          '2.java 等'}
+                    </span>
+                  </label>
+                  <Select
+                    value={codeNamingMode}
+                    onValueChange={(val) => updateSetting('codeNamingMode', val as CodeNamingMode)}
+                  >
+                    <SelectTrigger className="w-60 bg-white">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="sequence">
+                        依次编号（{baseNamePreview}1、{baseNamePreview}2）
+                      </SelectItem>
+                      <SelectItem value="overwrite">覆盖同一个文件（{baseNamePreview}）</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </>
+            )}
+
+            <div className="flex items-center justify-between">
+              <label className="text-sm font-medium">
+                保存到剪贴板
+                <span className="ml-2 text-xs font-light">
+                  开启后，解答里的代码会自动复制到剪贴板，可直接粘贴到编辑器
+                </span>
+              </label>
+              <Switch
+                className="scale-y-90"
+                checked={codeCopyToClipboard}
+                onCheckedChange={(checked) => updateSetting('codeCopyToClipboard', checked)}
+              />
+            </div>
           </div>
         </div>
 

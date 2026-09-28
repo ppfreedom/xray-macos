@@ -6,12 +6,16 @@ import {
   showToolbar,
   hideToolbar,
   setToolbarWanted,
-  reassertToolbarTopMost
+  reassertToolbarTopMost,
+  sendToToolbar
 } from './toolbar-window'
 import { takeScreenshot } from './take-screenshot'
+import { pickCaptureRegion } from './region-picker'
+import type { CaptureRegion } from '../shared/capture-region'
 import { saveScreenshotToDisk } from './save-screenshot'
+import { handleGeneratedCode } from './save-code'
 import { getSolutionStream, getFollowUpStream, getGeneralStream } from './ai'
-import { state } from './state'
+import { state, setPageChangeHandler } from './state'
 import { settings } from './settings'
 import { getTranscriptionText, clearTranscriptionText } from './transcription'
 
@@ -175,11 +179,12 @@ function restoreSoftHiddenWindow(window: BrowserWindow) {
 
   applyContentProtection(window, true)
   window.setPosition(...softHiddenPosition)
-  window.setIgnoreMouseEvents(state.ignoreMouse)
   window.setOpacity(1)
 
   isWindowSoftHidden = false
   softHiddenPosition = null
+  // Not the raw preference: it stays suspended if this is the settings page
+  applyIgnoreMouse()
   showToolbar()
   keepWindowInFront(window)
 }
@@ -243,6 +248,115 @@ function abortCurrentStream(reason: AbortReason) {
   currentStreamContext.controller.abort()
 }
 
+/**
+ * Hand the stored click-through state to the window.
+ *
+ * It stays off while the settings page is on screen even when the user asked
+ * for it: the switch that turns it back off lives on that page, so applying it
+ * there would swallow the clicks needed to undo it. The preference is kept, and
+ * takes effect the moment the user leaves the page.
+ */
+function applyIgnoreMouse(): void {
+  const mainWindow = global.mainWindow
+  // A soft-hidden window ignores the mouse regardless; it is reapplied on restore
+  if (!mainWindow || mainWindow.isDestroyed() || isWindowSoftHidden) return
+  mainWindow.setIgnoreMouseEvents(state.ignoreMouse && !state.inSettingsPage)
+}
+
+/**
+ * Explain why a request was not sent. The welcome dialog used to cover a blank
+ * key, but it now shows only once, so switching to a profile without a key
+ * would otherwise leave the shortcut doing nothing at all.
+ */
+function reportMissingApiKey(mainWindow: BrowserWindow): void {
+  mainWindow.webContents.send('solution-error', '当前 AI 配置未填写 API Key，请到设置页填写')
+}
+
+/** Tell both renderers what the window is actually doing */
+function broadcastAppState(): void {
+  const mainWindow = global.mainWindow
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('sync-app-state', state)
+  }
+  // The toolbar is a separate renderer with its own store, so it needs its own
+  // copy; without this its button keeps showing the state it last saw
+  sendToToolbar('sync-app-state', state)
+}
+
+/**
+ * Turn click-through on or off. Independent of the overlay toolbar: the
+ * toolbar is one way to operate the window, not a requirement, so hiding it
+ * leaves this working — the settings page and the shortcut can both drive it.
+ */
+export function setIgnoreMouse(ignore: boolean): void {
+  state.ignoreMouse = ignore
+  applyIgnoreMouse()
+  // Keep the toolbar visible if it is wanted, so its button stays reachable;
+  // a soft-hidden window still counts as visible, so check that separately
+  if (!isWindowSoftHidden) showToolbar()
+  broadcastAppState()
+}
+
+// Leaving or entering the settings page changes whether the stored preference
+// may be applied, so re-run it on every page change
+setPageChangeHandler(() => {
+  applyIgnoreMouse()
+  broadcastAppState()
+})
+
+/**
+ * When the current request started, or null when none is running.
+ *
+ * Timing is done here rather than in the renderer: the renderer's timers are
+ * throttled while the window is hidden or the display is asleep, which is
+ * exactly when this app is most likely to be waiting on a long answer.
+ */
+let requestStartedAt: number | null = null
+
+/** Start timing a request; called the moment the user presses the shortcut */
+function startTiming() {
+  requestStartedAt = Date.now()
+}
+
+/**
+ * Report how long the request took, in milliseconds. Called from every
+ * terminal path (finished, stopped, failed) so no outcome is left untimed.
+ */
+function reportDuration() {
+  if (requestStartedAt === null) return
+  const elapsed = Date.now() - requestStartedAt
+  requestStartedAt = null
+  const mainWindow = global.mainWindow
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.webContents.send('solution-duration', elapsed)
+}
+
+/**
+ * Let the user drag out a new capture region, from the settings page, the
+ * toolbar or the shortcut. The result applies here at once, and goes to the
+ * renderer too, whose store is what persists it.
+ */
+async function pickRegion(): Promise<CaptureRegion | null> {
+  const mainWindow = global.mainWindow
+  if (!mainWindow || mainWindow.isDestroyed()) return null
+  // Out of the way while the user drags: it would cover part of the screen, and
+  // the top-most guard would keep lifting it back above the picker. A window
+  // that was already soft-hidden, by the user or by a pick in progress, is
+  // left for whoever hid it to bring back.
+  const wasHidden = isWindowSoftHidden
+  softHideWindow(mainWindow)
+  try {
+    const region = await pickCaptureRegion(settings.captureRegion)
+    if (region) {
+      settings.captureRegion = region
+      if (!mainWindow.isDestroyed()) mainWindow.webContents.send('capture-region-picked', region)
+    }
+    return region
+  } finally {
+    if (!wasHidden) restoreSoftHiddenWindow(mainWindow)
+  }
+}
+
 const callbacks: Record<string, () => void> = {
   hideOrShowMainWindow: async () => {
     const mainWindow = global.mainWindow
@@ -274,9 +388,12 @@ const callbacks: Record<string, () => void> = {
 
   takeScreenshot: async () => {
     const mainWindow = global.mainWindow
-    if (!mainWindow || mainWindow.isDestroyed() || !state.inCoderPage || !settings.apiKey) return
+    if (!mainWindow || mainWindow.isDestroyed() || !state.inCoderPage) return
+    if (!settings.apiKey) return reportMissingApiKey(mainWindow)
 
     abortCurrentStream('new-request')
+    // Timing covers the whole wait the user experiences: capture + request + render
+    startTiming()
     let loadingStarted = false
     const screenshotData = await takeScreenshot()
     if (screenshotData && mainWindow && !mainWindow.isDestroyed()) {
@@ -356,6 +473,8 @@ const callbacks: Record<string, () => void> = {
               role: 'assistant',
               content: assistantResponse
             })
+            // 答案已经写完，才处理代码（中途停止或报错不会走到这里）
+            handleGeneratedCode(assistantResponse)
           }
           mainWindow.webContents.send('solution-complete')
         }
@@ -376,6 +495,11 @@ const callbacks: Record<string, () => void> = {
         if (!streamStarted && streamContext.reason === 'user') {
           mainWindow.webContents.send('solution-stopped')
         }
+        // A stream aborted by a newer request must not report: the new request
+        // has already restarted the timer, and reporting here would cut it short
+        if (streamContext.reason !== 'new-request') {
+          reportDuration()
+        }
         if (loadingStarted && mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('ai-loading-end')
         }
@@ -386,7 +510,8 @@ const callbacks: Record<string, () => void> = {
   // Append screenshot for continuous capture (if conversation exists)
   appendScreenshot: async () => {
     const mainWindow = global.mainWindow
-    if (!mainWindow || mainWindow.isDestroyed() || !state.inCoderPage || !settings.apiKey) return
+    if (!mainWindow || mainWindow.isDestroyed() || !state.inCoderPage) return
+    if (!settings.apiKey) return reportMissingApiKey(mainWindow)
 
     // Fallback to first screenshot if no conversation
     if (conversationMessages.length === 0) {
@@ -395,6 +520,7 @@ const callbacks: Record<string, () => void> = {
     }
 
     abortCurrentStream('new-request')
+    startTiming()
     let loadingStarted = false
 
     const screenshotData = await takeScreenshot()
@@ -482,6 +608,8 @@ const callbacks: Record<string, () => void> = {
               role: 'assistant',
               content: assistantResponse
             })
+            // 答案已经写完，才处理代码（中途停止或报错不会走到这里）
+            handleGeneratedCode(assistantResponse)
           }
           mainWindow.webContents.send('solution-complete')
         }
@@ -502,6 +630,11 @@ const callbacks: Record<string, () => void> = {
         if (!streamStarted && streamContext.reason === 'user') {
           mainWindow.webContents.send('solution-stopped')
         }
+        // A stream aborted by a newer request must not report: the new request
+        // has already restarted the timer, and reporting here would cut it short
+        if (streamContext.reason !== 'new-request') {
+          reportDuration()
+        }
         if (loadingStarted && mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('ai-loading-end')
         }
@@ -514,13 +647,36 @@ const callbacks: Record<string, () => void> = {
     abortCurrentStream('user')
   },
 
-  ignoreOrEnableMouse: () => {
+  /**
+   * Ask the renderer to step through the saved AI profiles. The list lives in
+   * the renderer store (persisted there), so main only relays the direction.
+   */
+  nextApiProfile: () => {
     const mainWindow = global.mainWindow
     if (!mainWindow || mainWindow.isDestroyed() || !state.inCoderPage) return
-    state.ignoreMouse = !state.ignoreMouse
-    mainWindow.setIgnoreMouseEvents(state.ignoreMouse)
-    showToolbar()
-    mainWindow.webContents.send('sync-app-state', state)
+    mainWindow.webContents.send('switch-api-profile', 1)
+  },
+
+  previousApiProfile: () => {
+    const mainWindow = global.mainWindow
+    if (!mainWindow || mainWindow.isDestroyed() || !state.inCoderPage) return
+    mainWindow.webContents.send('switch-api-profile', -1)
+  },
+
+  /**
+   * The scenes live in the renderer store, so main only asks it to step; the
+   * new prompt comes back as `customPrompt` and is read at the next request.
+   * The conversation is kept: a new screenshot starts a new one anyway, and a
+   * follow-up after switching needs the question it follows up on.
+   */
+  cycleScene: () => {
+    const mainWindow = global.mainWindow
+    if (!mainWindow || mainWindow.isDestroyed() || !state.inCoderPage) return
+    mainWindow.webContents.send('cycle-scene')
+  },
+
+  ignoreOrEnableMouse: () => {
+    setIgnoreMouse(!state.ignoreMouse)
   },
 
   increaseOpacity: () => {
@@ -582,6 +738,11 @@ const callbacks: Record<string, () => void> = {
     if (!mainWindow || mainWindow.isDestroyed() || !state.inCoderPage) return
     clearTranscriptionText()
     mainWindow.webContents.send('transcription-cleared')
+  },
+
+  // Works on every page: it only sets up future screenshots
+  pickCaptureRegion: () => {
+    void pickRegion()
   }
 }
 
@@ -599,7 +760,9 @@ const clickableActions = new Set([
   'moveMainWindowLeft',
   'moveMainWindowRight',
   'toggleTranscription',
-  'clearTranscription'
+  'clearTranscription',
+  'pickCaptureRegion',
+  'cycleScene'
 ])
 
 function unregisterShortcut(action: string) {
@@ -694,10 +857,25 @@ ipcMain.handle('setToolbarVisible', (_event, visible: boolean) => {
   setToolbarWanted(visible)
 })
 
+/**
+ * Set click-through from the settings page. A plain `set` rather than the
+ * toolbar's toggle, so the switch always lands on the state the user picked.
+ */
+ipcMain.handle('setIgnoreMouse', (_event, ignore: boolean) => {
+  setIgnoreMouse(ignore)
+  return state.ignoreMouse
+})
+
+ipcMain.handle('pickCaptureRegion', () => pickRegion())
+
 ipcMain.handle('sendFollowUpQuestion', async (_event, question: string) => {
   const mainWindow = global.mainWindow
-  if (!mainWindow || mainWindow.isDestroyed() || !state.inCoderPage || !settings.apiKey) {
+  if (!mainWindow || mainWindow.isDestroyed() || !state.inCoderPage) {
     return { success: false, error: 'Invalid state' }
+  }
+  if (!settings.apiKey) {
+    reportMissingApiKey(mainWindow)
+    return { success: false, error: 'Missing API key' }
   }
 
   // Validate that there's an active conversation
@@ -706,6 +884,7 @@ ipcMain.handle('sendFollowUpQuestion', async (_event, question: string) => {
   }
 
   abortCurrentStream('new-request')
+  startTiming()
   const streamContext: StreamContext = {
     controller: new AbortController(),
     reason: null
@@ -766,6 +945,8 @@ ipcMain.handle('sendFollowUpQuestion', async (_event, question: string) => {
           role: 'assistant',
           content: assistantResponse
         })
+        // 追问也可能给出完整解法，同样处理
+        handleGeneratedCode(assistantResponse)
       }
       mainWindow.webContents.send('solution-complete')
     }
@@ -785,6 +966,11 @@ ipcMain.handle('sendFollowUpQuestion', async (_event, question: string) => {
     }
     if (!streamStarted && streamContext.reason === 'user') {
       mainWindow.webContents.send('solution-stopped')
+    }
+    // A stream aborted by a newer request must not report: the new request has
+    // already restarted the timer, and reporting here would cut it short
+    if (streamContext.reason !== 'new-request') {
+      reportDuration()
     }
   }
 

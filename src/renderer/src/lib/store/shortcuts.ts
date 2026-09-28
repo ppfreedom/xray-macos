@@ -66,9 +66,29 @@ const defaultShortcuts: Record<string, Omit<Shortcut, 'defaultKey'>> = {
     key: `${platformAlt}+Shift+Enter`,
     category: 'Screenshot & AI'
   },
+  pickCaptureRegion: {
+    action: 'pickCaptureRegion',
+    key: `${platformAlt}+Shift+R`,
+    category: 'Screenshot & AI'
+  },
   stopSolutionStream: {
     action: 'stopSolutionStream',
     key: `${platformAlt}+.`,
+    category: 'Screenshot & AI'
+  },
+  previousApiProfile: {
+    action: 'previousApiProfile',
+    key: `${platformAlt}+[`,
+    category: 'Screenshot & AI'
+  },
+  nextApiProfile: {
+    action: 'nextApiProfile',
+    key: `${platformAlt}+]`,
+    category: 'Screenshot & AI'
+  },
+  cycleScene: {
+    action: 'cycleScene',
+    key: `${platformAlt}+Shift+P`,
     category: 'Screenshot & AI'
   },
   toggleTranscription: {
@@ -168,6 +188,19 @@ export const useShortcutsStore = create<ShortcutsStore>()(
         }
 
         return merged
+      },
+      merge: (persisted, current) => {
+        const state = persisted as PersistedShortcutsState
+        const stored = state?.shortcuts ?? {}
+        // Shortcuts added after this user last saved must still appear, so the
+        // defaults are the floor and the stored bindings win on top of them.
+        // `merge` runs on every rehydrate, unlike `migrate` which only runs
+        // when the version changes. Stored actions that no longer exist are dropped.
+        const shortcuts = { ...current.shortcuts }
+        for (const [action, shortcut] of Object.entries(stored)) {
+          if (shortcuts[action]) shortcuts[action] = shortcut
+        }
+        return { ...current, shortcuts }
       }
     }
   )

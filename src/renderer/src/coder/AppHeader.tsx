@@ -3,22 +3,66 @@ import { HelpCircle, SettingsIcon, X } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { useAppStore } from '@/lib/store/app'
+import { useSettingsStore } from '@/lib/store/settings'
+import { useSolutionStore } from '@/lib/store/solution'
+import { formatDuration } from '@/lib/utils/duration'
+import { useElapsed } from '@/lib/use-elapsed'
 
 export function AppHeader() {
   const navigate = useNavigate()
   const { ignoreMouse } = useAppStore()
+  const model = useSettingsStore((state) => state.model)
+  // A shortcut or a toolbar hover can switch it unnoticed, so it stays in view
+  const sceneName = useSettingsStore(
+    (state) => state.scenes.find((s) => s.id === state.activeSceneId)?.name
+  )
+  const context = [sceneName, model].filter(Boolean).join(' · ')
+  const elapsed = useElapsed()
+  const setDurationMs = useSolutionStore((state) => state.setDurationMs)
   const [appVersion, setAppVersion] = useState('')
 
   useEffect(() => {
     window.api.getAppVersion().then(setAppVersion)
   }, [])
 
+  useEffect(() => {
+    // Main measures the request and reports once, so nothing ticks here
+    window.api.onSolutionDuration((ms) => setDurationMs(ms))
+    return () => {
+      window.api.removeSolutionDurationListener()
+    }
+  }, [setDurationMs])
+
   return (
-    <div id="app-header" className="flex items-center">
-      <div className="mx-auto flex items-baseline gap-1.5">
-        <span>xray-macos</span>
-        {appVersion && <span className="text-[10px] opacity-60">v{appVersion}</span>}
+    <div id="app-header" className="flex items-center gap-1">
+      {/*
+        Flex shrink decides what survives a narrow window. The higher the
+        factor, the sooner that item is squeezed, and it disappears once it
+        reaches `min-width: 0`:
+          title    flex: 1 8 auto  compressed first, being the least informative
+          context  flex: 0 4 auto  next (scene · model); still in the settings page
+          timer    shrink-0        never compressed — it exists nowhere else
+      */}
+      {elapsed !== null && (
+        <span className="shrink-0 whitespace-nowrap pl-2 text-xs tabular-nums opacity-70 pointer-events-none">
+          {formatDuration(elapsed)}
+        </span>
+      )}
+      <div
+        className="flex min-w-0 items-baseline justify-center gap-1.5 px-2"
+        style={{ flex: '1 8 auto', minWidth: 0 }}
+      >
+        <span className="truncate">xray-macos</span>
+        {appVersion && <span className="shrink-0 text-[10px] opacity-60">v{appVersion}</span>}
       </div>
+      {context && (
+        <span
+          className="min-w-0 truncate pr-2 text-[10px] opacity-60 pointer-events-none"
+          style={{ flex: '0 4 auto', minWidth: 0 }}
+        >
+          {context}
+        </span>
+      )}
       <div className={`actions ${ignoreMouse ? 'pointer-events-none' : ''}`}>
         <Button
           variant="ghost"

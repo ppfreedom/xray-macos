@@ -2,7 +2,8 @@ import { join } from 'node:path'
 import { BrowserWindow, screen } from 'electron'
 import { is } from '@electron-toolkit/utils'
 
-const TOOLBAR_WIDTH = 404
+/** Room for every toolbar button: 15 × 28px, 2px gaps, 8px padding each side */
+const TOOLBAR_WIDTH = 464
 const TOOLBAR_HEIGHT = 44
 const TOOLBAR_INSET = 4
 /** Mirrors the renderer's default opacity setting, until the renderer syncs the real one */
@@ -127,6 +128,15 @@ export function setToolbarWanted(wanted: boolean): void {
   } else {
     hideToolbar()
   }
+}
+
+/**
+ * Send a message to the toolbar's own renderer. Its store is a separate copy
+ * of the main window's, so anything it displays has to be pushed explicitly.
+ */
+export function sendToToolbar(channel: string, payload: unknown): void {
+  if (!toolbarWindow || toolbarWindow.isDestroyed()) return
+  toolbarWindow.webContents.send(channel, payload)
 }
 
 /**
