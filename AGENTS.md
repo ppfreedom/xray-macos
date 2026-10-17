@@ -24,7 +24,7 @@ Key capabilities:
 | Styling | Tailwind CSS v4, shadcn/ui (New York style), Radix primitives |
 | State | Zustand 5 (6 stores, 2 with localStorage persistence) |
 | Routing | react-router v7 (HashRouter: `/` 截图模式, `/conversation` 对话模式, `/settings`, `/help`, plus `/toolbar` for the toolbar window) |
-| AI | Vercel AI SDK (`ai` + `@ai-sdk/openai`), streaming via `streamText()` |
+| AI | Vercel AI SDK (`ai` + `@ai-sdk/openai-compatible`), streaming via `streamText()` |
 | Build | electron-vite (Vite 7), electron-builder 25 |
 | Linting | ESLint 9 (flat config), Prettier |
 
@@ -38,7 +38,7 @@ src/
 │   ├── toolbar-window.ts    # Overlay toolbar window: bounds/visibility/opacity glued to main window
 │   ├── shortcuts.ts         # Global shortcuts registration + 截图模式 AI streaming orchestration (largest file)
 │   ├── conversation.ts      # 对话模式: utterances, hint cards, automatic / manual hint triggering
-│   ├── stream.ts            # consumeStream() shared by both modes, API error messages, image-refusal detection
+│   ├── stream.ts            # consumeStream() shared by both modes (answer and reasoning chunks), API error messages, image-refusal detection
 │   ├── ai.ts                # Vercel AI SDK integration, one streaming function per request kind, each with its mode's profile
 │   ├── knowledge.ts         # 资料库: material on disk under userData, IPC, the system prompt block per mode
 │   ├── knowledge-parse.ts   # Text out of an imported PDF (unpdf) / .docx (mammoth) / Markdown / TXT (UTF-8, UTF-16, GBK)
@@ -50,9 +50,10 @@ src/
 │   ├── region-picker.ts     # One full-screen window per screen to drag out the capture region
 │   ├── save-screenshot.ts   # Optional auto-save of each screenshot to a folder
 │   ├── save-code.ts         # First code block of a finished answer → clipboard and/or source file
+│   ├── save-conversation.ts # 对话模式's conversation → one Markdown file per conversation
 │   ├── transcription.ts     # DashScope WebSocket real-time speech-to-text (截图模式 text or 对话模式 sentences)
 │   ├── window-resize.ts     # Cursor-tracking resize for the frameless windows
-│   ├── auto-updater.ts      # electron-updater (non-macOS only)
+│   ├── auto-updater.ts      # New releases, announced in the window: Windows installs via electron-updater, macOS links to the page
 │   └── index.d.ts           # global.mainWindow type declaration
 ├── preload/
 │   ├── index.ts             # contextBridge API: exposes window.api to renderer
@@ -62,6 +63,7 @@ src/
 │   ├── capture-region.ts    # CaptureRegion type + fractions → pixels, for main's crop and the picker's readout
 │   ├── api-profile.ts       # ApiProfile + AppMode types
 │   ├── knowledge.ts         # KnowledgeDoc type, the suggested per-mode limit, estimateTokens()
+│   ├── update.ts            # AvailableUpdate: a newer release main found, and how far its download got
 │   └── conversation.ts      # 对话模式 types (Utterance, HintCard, HintMode) + countMeaningfulChars()
 └── renderer/
     ├── index.html            # SPA entry
@@ -72,7 +74,7 @@ src/
         │   ├── index.tsx     # CoderPage layout + transcription lifecycle
         │   ├── AppHeader.tsx # Draggable title bar: mode switch, scene · model, nav buttons (shared by both modes)
         │   ├── AppContent.tsx# Screenshots gallery + markdown solution + error banner
-        │   ├── AppStatusBar.tsx    # Loading indicator, follow-up dialog, shortcut hints
+        │   ├── AppStatusBar.tsx    # Loading indicator + request timer, follow-up dialog, shortcut hints
         │   ├── TranscriptionBar.tsx # Absolute-positioned real-time transcription overlay
         │   ├── OverlayToolbar.tsx  # Contents of the toolbar window (route `/toolbar`)
         │   └── PrerequisitesChecker.tsx  # Modal for API key setup
@@ -85,7 +87,7 @@ src/
         ├── settings/         # Settings page: left nav, one group at a time (`?tab=`)
         │   ├── index.tsx     # Shell: nav (通用: AI 模型 / 资料库 / 语音 / 界面与隐私 / 快捷键; 模式: 截图模式 / 对话模式)
         │   ├── sections/     # One component per nav entry
-        │   ├── components.tsx      # SettingsCard, Field, Advanced (folded), SecretInput
+        │   ├── components.tsx      # SettingsCard, Field, SaveDirField, Advanced (folded), SecretInput
         │   ├── SceneEditor.tsx     # One mode's prompt scenes: pick, edit, add, delete, restore
         │   ├── ModeProfileSelect.tsx # Which saved profile a mode uses (截图模式 refuses text-only ones)
         │   ├── KnowledgeField.tsx  # A mode's share of the 资料库, linking to it
@@ -102,6 +104,7 @@ src/
         │   ├── Shortcuts.tsx
         │   ├── OverlayToolbar.tsx  # Toolbar section (buttons + meanings + shortcuts)
         │   ├── FAQ.tsx
+        │   ├── UpdateNotice.tsx    # 发现新版本 card in 简介: download / install on Windows, release page on macOS
         │   └── components/index.tsx  # HelpSection wrapper
         ├── components/
         │   ├── MarkdownRenderer.tsx   # react-markdown + remark-gfm + rehype-highlight + KaTeX math
@@ -123,7 +126,7 @@ src/
         │   ├── model-switch.ts    # changeApiBaseURL(): switch URL, toast the linked model change
         │   ├── knowledge.ts       # useKnowledgeDocs() (the list from main), per-mode usage, 字 / token formatting
         │   ├── api-profiles.ts    # ApiProfile type + factory (one saved URL / key / model set)
-        │   ├── use-elapsed.ts     # Header timer: local tick while loading, main's measured value after
+        │   ├── use-elapsed.ts     # Status bar timer: local tick while loading, main's measured value after
         │   ├── utils/
         │   │   ├── index.ts     # cn() helper, getCloneableFields()
         │   │   ├── env.ts       # isMac, platformAlt
@@ -174,8 +177,8 @@ src/
 2. `shortcuts.ts` callback triggers `takeScreenshot()` → `desktopCapturer` → base64 PNG. It captures the screen under the cursor, or the one fixed in `captureScreen` (a `Display.id`; a disconnected one falls back to the cursor), matching the source by `display_id` — `desktopCapturer` returns screens in no particular order. A `captureRegion` overrides the screen choice and crops the capture (see Capture Region)
 3. Main sends `screenshot-taken` and `ai-loading-start` to renderer
 4. Main calls `getSolutionStream(base64Image)` → Vercel AI SDK `streamText()`
-5. Stream chunks sent to renderer via `solution-chunk` IPC events
-6. Renderer accumulates chunks in `useSolutionStore` and renders via `MarkdownRenderer`
+5. Answer chunks sent to renderer via `solution-chunk` IPC events, a thinking model's reasoning via `reasoning-chunk`
+6. Renderer accumulates chunks in `useSolutionStore` and renders via `MarkdownRenderer`, each request's reasoning in a folding block above its answer
 7. On completion: `solution-complete`; on error: `solution-error`; on abort: `solution-stopped`
 
 ### IPC Channels
@@ -192,17 +195,19 @@ src/
 - `stopSolutionStream` — abort current AI stream
 - `sendFollowUpQuestion` — follow-up within conversation
 - `triggerAction` / `setToolbarVisible` — overlay toolbar: run a shortcut action, toggle the window
-- `selectScreenshotDir` / `selectCodeDir` — folder pickers for the auto-save settings
+- `selectScreenshotDir` / `selectCodeDir` / `selectConversationDir` — folder pickers for the auto-save settings
 - `window-resize-start` / `window-resize-stop` (`send`, not `invoke`) — begin/end a cursor-tracked window resize
 - `start-transcription` / `stop-transcription` — speech transcription lifecycle; start takes `{ purpose, maxSentenceSilence }`
 - `conversation:get-snapshot` / `conversation:request-hint` / `conversation:stop-hints` / `conversation:clear` — 对话模式
 - `get-transcription-text` / `clear-transcription-text` — read/clear accumulated text
+- `update:get-status` / `update:download` / `update:install` — a newer release; the last two are Windows only
 - `knowledge:list` / `knowledge:get-text` / `knowledge:pick-files` / `knowledge:import-files` / `knowledge:create` / `knowledge:update` / `knowledge:reimport` / `knowledge:remove` — 资料库; imports and reimports return their failures as values, not rejections
 
 **Main → Renderer (send):**
 - `sync-app-state` — push state changes (e.g., mouse ignore toggle) to both the main and the toolbar window
 - `screenshot-taken` / `screenshots-updated` — screenshot data (`screenshots-updated` also carries the untruncated conversation total)
 - `solution-clear` / `solution-chunk` / `solution-complete` / `solution-stopped` / `solution-error` — AI streaming lifecycle
+- `reasoning-chunk` / `reasoning-round-start` — a thinking model's reasoning, streamed above the answer; a later request (appended screenshot, follow-up) starts a new round with its own block
 - `ai-loading-start` / `ai-loading-end` — loading state
 - `solution-duration` — how long the finished request took (ms), timed in main from the key press
 - `switch-api-profile` — step the current mode's AI profile (`1` / `-1`); the list lives in the renderer store
@@ -213,6 +218,7 @@ src/
 - `conversation-utterance` / `conversation-utterance-removed` / `conversation-hint` / `conversation-hint-chunk` / `conversation-cleared` / `conversation-notice` — 对话模式 state from main
 - `thinking-unsupported` — the active model refused 「关闭思考」 (model name); sent once per model per session, the request has already been resent without it
 - `capture-region-picked` — a new capture region, from whichever entry point started the pick
+- `update-status` — a newer release was found, or its download moved on
 - `scroll-page-up` / `scroll-page-down` — keyboard-driven scroll
 - `toggle-transcription` — trigger start/stop transcription from shortcut
 - `sync-toolbar-settings` — push toolbar-only settings (hover dwell) into the toolbar window
@@ -222,12 +228,12 @@ src/
 
 | Store | File | Persisted | Key State |
 |-------|------|-----------|-----------|
-| `useSettingsStore` | `lib/store/settings.ts` | Yes (v8) | `apiProfiles`, `activeProfileId` (the one being edited), `screenshotProfileId`, `conversationProfileId`, `hasConfiguredApi`, `apiBaseURL`, `apiKey`, `apiHeaders`, `model`, `disableThinking` (mirror of the edited profile), `customModels`, `customModelsByBaseURL`, `modelByBaseURL`, `scenes` (prompt scenes, each with a `mode`), `activeSceneId` / `conversationSceneId`, `customPrompt` / `conversationPrompt` (derived from each mode's scene), `lastMode`, `conversationHintMode`, `conversationSilenceMs`, `conversationMinChars`, `conversationTranscriptHidden`, `opacity`, `resizable`, `showOverlayToolbar`, `toolbarHoverDelay`, `hideShortcutHints`, `screenshotDisplay`, `captureScreen`, `captureRegion`, `screenshotAutoSave`, `screenshotDir`, `codeAutoSave`, `codeSaveDir`, `codeFileBaseName`, `codeNamingMode`, `codeCopyToClipboard`, `dashscopeApiKey` |
+| `useSettingsStore` | `lib/store/settings.ts` | Yes (v8) | `apiProfiles`, `activeProfileId` (the one being edited), `screenshotProfileId`, `conversationProfileId`, `hasConfiguredApi`, `apiBaseURL`, `apiKey`, `apiHeaders`, `model`, `disableThinking` (mirror of the edited profile), `customModels`, `customModelsByBaseURL`, `modelByBaseURL`, `scenes` (prompt scenes, each with a `mode`), `activeSceneId` / `conversationSceneId`, `customPrompt` / `conversationPrompt` (derived from each mode's scene), `lastMode`, `conversationHintMode`, `conversationSilenceMs`, `conversationMinChars`, `conversationTranscriptHidden`, `conversationAutoSave`, `conversationSaveDir`, `opacity`, `resizable`, `showOverlayToolbar`, `toolbarHoverDelay`, `hideShortcutHints`, `screenshotDisplay`, `captureScreen`, `captureRegion`, `screenshotAutoSave`, `screenshotDir`, `codeAutoSave`, `codeSaveDir`, `codeFileBaseName`, `codeNamingMode`, `codeCopyToClipboard`, `dashscopeApiKey` |
 | `useShortcutsStore` | `lib/store/shortcuts.ts` | Yes (v5) | `shortcuts` (action → key mapping with categories); `merge` adds new default actions on every load, so a new shortcut needs no `version` bump |
-| `useSolutionStore` | `lib/store/solution.ts` | No | `isLoading`, `solutionChunks`, `screenshotData`, `errorMessage`, `durationMs` |
+| `useSolutionStore` | `lib/store/solution.ts` | No | `isLoading`, `solutionChunks`, `reasoningRounds`, `liveRound`, `roundUi`, `screenshotData`, `errorMessage`, `durationMs` |
 | `useTranscriptionStore` | `lib/store/transcription.ts` | No | `isTranscribing`, `transcriptionText`, `errorMessage` |
 | `useConversationStore` | `lib/store/conversation.ts` | No | `utterances`, `hints`, `errorMessage`, `focusedHintId` |
-| `useAppStore` | `lib/store/app.ts` | No | `ignoreMouse`, `inConversationPage` |
+| `useAppStore` | `lib/store/app.ts` | No | `ignoreMouse`, `inConversationPage`, `update` (a newer release, from main) |
 
 Settings are bidirectionally synced: renderer persists to localStorage, and on mount syncs to main process via `updateAppSettings()`. Main process `.env` values serve as initial defaults only.
 
@@ -241,6 +247,7 @@ The app is designed to be invisible to screen-sharing software:
 - `BrowserWindow` options: `transparent: true`, `frame: false`, `skipTaskbar: true`
 - `setContentProtection(true)` prevents screen capture of the window itself
 - `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })`
+- macOS: the main window, the toolbar and the region pickers are `type: 'panel'`. A regular app's window shows over another app's fullscreen Space only if its Spaces flags were set while the app had no Dock icon, and the Dock icon is on by default (`hideDockIcon`); a non-activating panel is let in either way. Clicking it still activates the app, so typing and dialogs work as before
 - `keepWindowInFront()` repeatedly reasserts always-on-top for 5 seconds after show
 - `showInactive()` on macOS/Windows to avoid stealing focus
 
@@ -269,7 +276,7 @@ Both windows are created with `resizable: false` — toggling Electron's native 
 ### AI Integration
 
 - All AI calls go through `src/main/ai.ts` using Vercel AI SDK's `streamText()`
-- Provider: `@ai-sdk/openai` with custom `baseURL` (works with any OpenAI-compatible API)
+- Provider: `@ai-sdk/openai-compatible` with custom `baseURL` (works with any OpenAI-compatible API; an empty one means OpenAI, `DEFAULT_API_BASE_URL`). Not `@ai-sdk/openai`: its chat-completions parser drops the `reasoning_content` / `reasoning` deltas thinking models send
 - Custom request headers (`apiHeaders`, one `Name: Value` per line) go on every AI request and on the `/models` fetch, through `buildRequestHeaders()` in `src/shared/request-headers.ts`. They override the Bearer key case-insensitively, so a gateway can replace `Authorization`
 - Model fallback: `Qwen/Qwen3-VL-32B-Instruct` for SiliconFlow, `gpt-5-mini` otherwise
 - AI profiles (`apiProfiles`): each holds its own URL / key / headers / model / thinking switch / `vision` flag. Each mode sends its requests with its own (`screenshotProfileId` / `conversationProfileId`, picked in the mode's settings group or via 「用于」); main resolves it with `getModeProfile(mode)` in `settings.ts`. `activeProfileId` is only the profile open in the AI 模型 editor, mirrored onto the flat `apiBaseURL` / `apiKey` / `apiHeaders` / `model` / `disableThinking` fields the editor binds to (`CREDENTIAL_KEYS`). The profile is authoritative (`reconcileApiProfiles()` restores the flat fields from it on load), so never write those with `updateSetting`: use `updateCredential()`, `changeApiBaseURL()` or `setModel()`, which keep the profile in step — otherwise the edit is lost on the next profile switch or restart
@@ -282,6 +289,7 @@ Both windows are created with `resizable: false` — toggling Electron's native 
 - Streaming functions: `getSolutionStream` (first screenshot), `getFollowUpStream` (follow-up), `getGeneralStream` (multi-screenshot), all run through `runAnswer()` in `shortcuts.ts`; `getHintStream` (对话模式, see below)
 - 「关闭思考」 (`disableThinking`, per profile, off by default): the SDK has no field for it and every platform spells it differently, so `createThinkingOffFetch()` in `thinking.ts` wraps `fetch` and merges the fields into the request body — OpenRouter `reasoning: { enabled: false }`, OpenAI host or a `gpt-`/`o<n>` model name `reasoning_effort: 'none'`, everyone else both `thinking: { type: 'disabled' }` and `enable_thinking: false`. OpenAI rejects any unknown field, and thinking-only models reject the switch, so a 400/422 whose body mentions thinking/reasoning is resent without the fields and that base URL + model is remembered for the session. The switch never makes a request fail; at worst it costs one extra round trip
 - Conversation history (`conversationMessages`) is maintained in `shortcuts.ts` as `ModelMessage[]`
+- Reasoning: `ai.ts` turns `fullStream` into `StreamChunk`s tagged `reasoning` or `text` (`stream.ts`); only the text goes into `conversationMessages`. 截图模式 shows it per request: `clearSolution()` opens round 0, each appended screenshot / follow-up sends `reasoning-round-start` after its separator, and each round (`reasoningRounds`, with the answer length when it began as `textStart`) renders its block above its own slice of the answer — three streaming lines, folded once the answer starts. Both modes render it with `MarkdownRenderer compact` (OpenAI's summaries open with a `**title**`), whose whole-line grid in `base.css` keeps those three lines whole. 对话模式 keeps it on the card (`HintCard.reasoning`) and shows it once the card is published, not per chunk
 - When an answer finishes naturally (not stopped, not failed), `handleGeneratedCode()` in `save-code.ts` copies its first code block to the clipboard and/or saves it as `<base><n>.<ext>` (extension from the fence language); both are opt-in and silent
 
 ### Capture Region
@@ -303,8 +311,10 @@ Both windows are created with `resizable: false` — toggling Electron's native 
 - Automatic (`conversationHintMode: 'auto'`): a finished sentence with at least `conversationMinChars` meaningful characters asks for a hint at once, covering every sentence since the last hint. If the other side keeps talking (a new sentence reaches the minimum while the automatic hint streams) the hint is withdrawn (`waiting`) and rewritten into the same card when they finish — or when that sentence comes to nothing, or listening stops
 - Shortcut / button (`generateHint`, either mode): brings the card being written or waiting up to date, else opens one for everything not yet hinted (a sentence still being spoken included), else rewrites the last hint with 「换一个角度」
 - Several cards may stream at once. A card restarted by a newer request bumps its `generations` entry, so the stream it replaced never writes to it again
+- The hint panel scrolls each new card to its top and does not follow the stream. The newest card keeps a panel's height of room under it (`last:min-h-full`), else a short one stops at the bottom edge showing one line. A finished card that runs past the bottom pages down once by itself (`revealRest()`), unless the user scrolled since: paging by hand is easy to spot on a call
 - Each request sends the recent sentences as context (20 sentences / 1500 chars) plus the ones the hint is for; earlier hints are not sent back, so requests stay small
-- The preset prompts ask for 「（无需回应）」 when nothing needs an answer; the page dims those cards
+- The preset prompts ask for 「（无需回应）」 (`NO_REPLY`) when nothing needs an answer; the page dims those cards
+- 「保存对话记录到本地」 (`conversationAutoSave`, off by default): `save-conversation.ts` writes the whole conversation as Markdown to `对话记录_<start time>.md` in `conversationSaveDir` (blank = Documents/InterviewCoder), rewritten 1.5s after a change. A clear starts a new file, a pending save is flushed on clear and (synchronously) on `will-quit`, and turning it on mid-conversation saves what is there through `onSettingsChanged()`. Failed / withdrawn / 「（无需回应）」 hints are left out
 
 ### 资料库 (Knowledge)
 
@@ -319,8 +329,9 @@ Material the user wants the AI to draw on — a resume, prepared Q&A, notes — 
 ### Stream Abort Pattern
 
 - `StreamContext` with `AbortController` and `reason` (`'user'` | `'new-request'`)
-- New requests automatically abort previous streams
-- User can manually stop via shortcut or UI button
+- New requests automatically abort previous streams. Only one answer ever streams: `beginStream()` aborts the current one and tracks the new one, and is called after any awaited capture — a stream started during the capture would otherwise go untracked, unstoppable, and write into the same answer
+- A capture takes up to a second and Electron's `getSources` hands every concurrent call the same capture, so each screenshot request takes a `screenshotRequestId` and drops out after the capture unless it is still the newest
+- User can manually stop via shortcut or UI button (`stopAnswer()`), which also drops a screenshot still being captured
 - Abort reason determines which IPC event to send (`solution-stopped` for user, silent for new-request)
 
 ### Real-time Speech Transcription
@@ -339,11 +350,28 @@ Material the user wants the AI to draw on — a resume, prepared Q&A, notes — 
 - Global shortcuts registered via Electron's `globalShortcut` API
 - Renderer stores shortcut config in Zustand (persisted); sends to main on init
 - On Windows, `Alt`-based shortcuts also register `Ctrl+Alt` variant for compatibility
+- On Windows a held shortcut repeats at the keyboard's auto-repeat rate (Chromium registers it without `MOD_NOREPEAT`). `isKeyRepeat()` drops a press within 600ms of the previous one of the same action, so holding the keys fires once; only `REPEATABLE_ACTIONS` (move, page, opacity) keep repeating
 - Shortcut actions are string-keyed callbacks in `shortcuts.ts`
 - Default shortcuts use `platformAlt` (`Alt` on macOS, `CommandOrControl` on Windows)
 - New actions also need a label in `settings/CustomShortcuts.tsx` and a description in `help/Shortcuts.tsx`
 - Categories: `Window Management`, `Screenshot` (截图模式 only), `Conversation` (对话模式 only), `AI` (acts on whichever mode is on screen: stop, profile, scene, transcription), `Navigation`, `Window Movement`. Only the key of a stored binding is the user's; `merge` takes the category from the code
 - Actions acting on "the current mode" check `inModePage()` (`state.ts`) and are answered by `useModePage()` on either page
+
+### Update Notice
+
+`src/main/auto-updater.ts` checks at startup and every 6 hours, and reports a newer release with `update-status`. It is never a native dialog or a system notification: those are drawn outside content protection, so one popping up mid-interview would show on the shared screen
+- Shown inside the main window only: a 「有新版本」 badge after the version in `AppHeader`, leading to the help page, where `UpdateNotice` holds the details and the button
+- Windows: electron-updater with `autoDownload = false`. The user starts the download and the restart; a finished download also installs on quit (`autoInstallOnAppQuit`)
+- macOS: no Apple signature (see macOS Signing), and Squirrel.Mac was never tried with it. Main reads the tag that github.com/…/releases/latest redirects to with `net.request` (system proxy), and the card links to the release page. Not the REST API: its 60 unauthenticated requests an hour per IP run out on a shared proxy exit
+- Both follow Latest only, never a pre-release: a release reaches users once it is promoted to Latest. A failed check stays silent
+
+### macOS Signing
+
+`build/after-pack.mjs` signs the macOS app with a self-signed certificate (`Interview Coder CN`, SHA-1 in `CERT_SHA1`). electron-builder's own signing is off (`mac.identity: null`): it only takes a certificate macOS trusts:
+- The signature is what makes system audio work, not only a Gatekeeper matter. Without one bound to the bundle (Electron's linker signature only), TCC identifies the app by its executable path when a helper asks on its behalf, so the audio service is refused the screen capture behind system audio while screenshots, taken in the main process, work (#104)
+- The certificate keeps the designated requirement (`identifier "com.electron.app" and certificate leaf = H"…"`) the same across releases, so a user grants 屏幕与系统音频录制 once. An ad-hoc signature would tie it to each build's hash. A new certificate or a new `appId` makes every user grant it again
+- CI imports the certificate from the `MAC_CERT_P12_BASE64` / `MAC_CERT_PASSWORD` secrets into a temporary keychain (`MAC_SIGN_KEYCHAIN`), which must be on the user search list: codesign on macOS 26 finds no identity elsewhere, `--keychain` or not. The build fails without the certificate; a local build without it is signed ad-hoc
+- To see what TCC decides: `log stream --predicate 'subsystem == "com.apple.TCC" OR process == "replayd"'`, then `AUTHREQ_SUBJECT` / `AUTHREQ_RESULT` for the process in question
 
 ### Mouse Click-through
 
@@ -415,7 +443,7 @@ These are read by dotenv in the main process and merged with renderer-side setti
 
 8. **Window movement**: The window can be moved via keyboard shortcuts in 200px steps (up/down/left/right), and resized by dragging its edges (see Window Resizing).
 
-9. **macOS auto-update is disabled**: `publish: null` in electron-builder.yml for mac target. Auto-update only works on Windows.
+9. **macOS has no auto-update**: `publish: null` in electron-builder.yml for the mac target, since the build has no Apple signature (see macOS Signing). It only gets the in-window notice linking to the release page (see Update Notice).
 
 10. **macOS and Windows only**: Linux is not a supported or built target.
 

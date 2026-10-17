@@ -40,6 +40,8 @@ export function createToolbarWindow(parent: BrowserWindow): void {
     focusable: false,
     alwaysOnTop: true,
     skipTaskbar: true,
+    // Over other apps' fullscreen Spaces, like the main window (see main-window.ts)
+    ...(process.platform === 'darwin' && { type: 'panel' }),
     show: false,
     parent,
     webPreferences: {
@@ -55,7 +57,10 @@ export function createToolbarWindow(parent: BrowserWindow): void {
   toolbarWindow.setMenuBarVisibility(false)
   toolbarWindow.setOpacity(toolbarOpacity)
   toolbarWindow.setAlwaysOnTop(true, 'screen-saver', 2)
-  toolbarWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  toolbarWindow.setVisibleOnAllWorkspaces(true, {
+    visibleOnFullScreen: true,
+    skipTransformProcessType: true
+  })
   toolbarWindow.setContentProtection(true)
 
   parent.on('move', syncToolbarBounds)
@@ -71,7 +76,7 @@ export function createToolbarWindow(parent: BrowserWindow): void {
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
     toolbarWindow.loadURL(`${process.env['ELECTRON_RENDERER_URL']}#/toolbar`)
   } else {
-    toolbarWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'toolbar' })
+    toolbarWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: '/toolbar' })
   }
 }
 

@@ -25,6 +25,11 @@ interface Picker {
 const PICKER_RELATIVE_LEVEL = 200
 /** Last resort against a picker that never answers: it covers every screen */
 const PICKER_TIMEOUT = 5 * 60 * 1000
+/**
+ * A picker stays hidden until its page says it is painted, and the main window
+ * is hidden meanwhile: if none shows by then, cancel, or the app just vanishes
+ */
+const PICKER_SHOW_TIMEOUT = 10 * 1000
 
 /** Set before the first await, so a second request cannot slip in while the screens are captured */
 let active = false
@@ -72,8 +77,13 @@ export async function pickCaptureRegion(
       finish(null)
       return
     }
-    timeout = setTimeout(() => finish(null), PICKER_TIMEOUT)
+    armTimeout(PICKER_SHOW_TIMEOUT)
   })
+}
+
+function armTimeout(ms: number): void {
+  if (timeout) clearTimeout(timeout)
+  timeout = setTimeout(() => finish(null), ms)
 }
 
 function createPickerWindow(display: Display): BrowserWindow {
@@ -92,6 +102,8 @@ function createPickerWindow(display: Display): BrowserWindow {
     alwaysOnTop: true,
     skipTaskbar: true,
     hiddenInMissionControl: true,
+    // Over other apps' fullscreen Spaces, like the main window (see main-window.ts)
+    ...(process.platform === 'darwin' && { type: 'panel' }),
     hasShadow: false,
     // Started from a shortcut the app is in the background, and the first
     // click would otherwise only bring the window forward instead of dragging
@@ -104,7 +116,11 @@ function createPickerWindow(display: Display): BrowserWindow {
   })
 
   window.setAlwaysOnTop(true, 'screen-saver', PICKER_RELATIVE_LEVEL)
-  window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  // Transforming the process type would hide the Dock icon, and nothing shows it again after a cancel
+  window.setVisibleOnAllWorkspaces(true, {
+    visibleOnFullScreen: true,
+    skipTransformProcessType: true
+  })
   window.setContentProtection(true)
   // Mixed-DPI setups on Windows can size a window created with bounds slightly off
   window.setBounds(display.bounds)
@@ -121,7 +137,8 @@ function createPickerWindow(display: Display): BrowserWindow {
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
     window.loadURL(`${process.env['ELECTRON_RENDERER_URL']}#/region-picker`)
   } else {
-    window.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'region-picker' })
+    // With the slash: `main.tsx` compares the hash as is, and loadFile adds only the `#`
+    window.loadFile(join(__dirname, '../renderer/index.html'), { hash: '/region-picker' })
   }
   return window
 }
@@ -162,6 +179,7 @@ ipcMain.on('region-picker-ready', (event) => {
   const picker = pickerOf(event.sender)
   if (!picker) return
   picker.window.show()
+  armTimeout(PICKER_TIMEOUT)
   // Keyboard goes to the screen the user is on, for Enter / Esc. Started from a
   // shortcut or the toolbar, another app is active; unless this one takes over,
   // the Enter meant to confirm would land in that app, e.g. submit an exam page

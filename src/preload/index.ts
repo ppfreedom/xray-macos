@@ -9,11 +9,22 @@ import type { CaptureRegion, RegionRect } from '../shared/capture-region'
 import type { TranscriptionOptions } from '../main/transcription'
 import type { ConversationSnapshot, HintCard, Utterance } from '../shared/conversation'
 import type { KnowledgeDoc, KnowledgeImportResult, KnowledgePatch } from '../shared/knowledge'
+import type { AvailableUpdate } from '../shared/update'
 
 // Custom APIs for renderer
 const api = {
   // Get the installed app version (package.json version at build time)
   getAppVersion: () => ipcRenderer.invoke('getAppVersion') as Promise<string>,
+  // A newer release main found (null: none); Windows downloads and installs it on request
+  getUpdateStatus: () => ipcRenderer.invoke('update:get-status') as Promise<AvailableUpdate | null>,
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdateStatus: (callback: (update: AvailableUpdate) => void) => {
+    ipcRenderer.on('update-status', (_event, update: AvailableUpdate) => callback(update))
+  },
+  removeUpdateStatusListener: () => {
+    ipcRenderer.removeAllListeners('update-status')
+  },
   // Get app settings
   getAppSettings: () => ipcRenderer.invoke('getAppSettings'),
   // Update app settings
@@ -171,6 +182,25 @@ const api = {
     ipcRenderer.removeAllListeners('solution-chunk')
   },
 
+  // Thinking models reason before they answer; those chunks render on their own
+  onReasoningChunk: (callback: (chunk: string) => void) => {
+    ipcRenderer.on('reasoning-chunk', (_event, chunk) => {
+      callback(chunk)
+    })
+  },
+  removeReasoningChunkListener: () => {
+    ipcRenderer.removeAllListeners('reasoning-chunk')
+  },
+
+  // A later request (appended screenshot, follow-up) starts a new reasoning
+  // round, shown in its own block above its own answer
+  onReasoningRoundStart: (callback: () => void) => {
+    ipcRenderer.on('reasoning-round-start', callback)
+  },
+  removeReasoningRoundStartListener: () => {
+    ipcRenderer.removeAllListeners('reasoning-round-start')
+  },
+
   // Stop solution stream
   stopSolutionStream: () => ipcRenderer.invoke('stopSolutionStream'),
 
@@ -271,6 +301,9 @@ const api = {
   selectScreenshotDir: () => ipcRenderer.invoke('selectScreenshotDir') as Promise<string | null>,
   // Select the directory the generated code is written to
   selectCodeDir: () => ipcRenderer.invoke('selectCodeDir') as Promise<string | null>,
+  // Select the directory 对话模式's conversations are saved to
+  selectConversationDir: () =>
+    ipcRenderer.invoke('selectConversationDir') as Promise<string | null>,
 
   // 对话模式: main owns the conversation, the page takes a snapshot and follows the events
   getConversationSnapshot: () =>

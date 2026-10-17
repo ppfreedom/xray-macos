@@ -31,6 +31,8 @@ export interface HintCard {
   source: 'auto' | 'manual'
   status: HintStatus
   text: string
+  /** What the model reasoned before `text`; empty for non-thinking models */
+  reasoning: string
   error?: string
   /** From the request to the first chunk, in ms; absent until the first chunk */
   latencyMs?: number
@@ -42,6 +44,9 @@ export interface ConversationSnapshot {
   /** Whether speech recognition is running for this conversation */
   listening: boolean
 }
+
+/** The preset prompts tell the model to answer this when nothing needs a reply */
+export const NO_REPLY = '（无需回应）'
 
 /** Characters that carry meaning: punctuation and spaces do not count towards the minimum */
 export function countMeaningfulChars(text: string): number {
