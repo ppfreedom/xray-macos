@@ -1,0 +1,55 @@
+name: probe-build-app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Metadata
+        id: meta
+        run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Electron binary
+        run: npx install-electron
+
+      - name: Build
+        run: npm run build
+
+      - name: Package unsigned .app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          node -e "const fs=require('fs');const p='electron-builder.yml';fs.writeFileSync(p,fs.readFileSync(p,'utf8').replace(/^afterPack:.*\\n/m,''))"
+          npx electron-builder --mac dir --arm64 --publish never
+
+      - name: Archive .app
+        run: |
+          APP=$(find dist -maxdepth 2 -name '*.app' -type d | head -1)
+          echo "app=$APP"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/shiping-${{ steps.meta.outputs.sha }}-app.zip"
+          ls -lh dist/*.zip
+
+      - name: Upload .app
+        uses: actions/upload-artifact@v7
+        with:
+          name: shiping-app-${{ steps.meta.outputs.sha }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7

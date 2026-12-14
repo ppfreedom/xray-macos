@@ -92,7 +92,7 @@
     "@types/react-dom": "^19.1.6",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^4.7.0",
-    "electron": "^37.2.3",
+    "electron": "^45.2.3",
     "electron-builder": "^25.1.8",
     "electron-vite": "^6.0.0",
     "eslint": "^9.31.0",
